@@ -5,7 +5,7 @@ R기·L기 SMILES를 입력하면 Sn 옥소 구조 7개를 xyz로 만듭니다.
 | 번호 | 구조 | 조성 | 전하 |
 |---|---|---|---|
 | 1 | 단량체 complex | RSnL₃ | 0 |
-| 2, 3 | Sn3 complex / cluster | (RSn)₃(μ2-OH)₃L₆ / (RSn)₃(μ2-OH)₃(OH)₆ | 0 |
+| 2, 3 | Sn3 complex / cluster | (RSn)₃O₃L₃ / (RSn)₃O₃(OH)₃ | 0 |
 | 4, 5 | Sn6 complex / cluster | (RSn)₆O₆L₆ / (RSn)₆O₆(OH)₆ | 0 |
 | 6, 7 | Sn12 complex / cluster | [(RSn)₁₂O₁₄L₆]²⁺ / [(RSn)₁₂O₁₄(OH)₆]²⁺ | +2 |
 
@@ -45,7 +45,7 @@ python tinoxomaker.py
 ## 구조를 만드는 방식
 
 - 코어 좌표와 자리 정의는 Tin Oxo Studio 5.2 템플릿(제작자 허락)에서 가져왔습니다.
-  - Sn3은 Sn₃O(OH)₃ 결정구조 유래 좌표에서 μ3-O만 뺀 Sn₃(μ2-OH)₃ 고리입니다. L 자리 6개는 원래 포스피네이트 가교 donor 자리입니다.
+  - Sn3은 Sn₃O(OH)₃ 결정구조 유래 좌표에서 μ3-O와 OH의 H를 뺀 Sn₃O₃ 고리입니다(참고 코드 `template(3)`과 같음). Sn마다 L 1개를 붙여 4배위로 만들고, L은 나머지 세 결합(고리 O 2개, R)의 사면체 반대 방향에 둡니다.
   - Sn6은 drum형 Sn₆O₆ 결정구조입니다. 원래 카복실레이트 가교 자리에서 Sn마다 donor 자리 하나씩을 단좌 L 자리로 씁니다.
   - Sn12는 [(BuSn)₁₂O₁₄(OH)₆]²⁺ DFT 좌표(CC BY 4.0)입니다. μ2-OH 6개를 지우고 L의 결합 원자를 그 O 자리에 두어 Sn 두 개를 가교시킵니다.
 - 리간드는 RDKit ETKDGv3로 배좌를 만들고 MMFF94(안 되면 UFF)로 정리합니다. 그다음 배좌·방향·회전을 바꿔 가며 겹침이 가장 적은 배치를 고릅니다. 템플릿 방향에서 20°까지 기울일 수 있습니다.

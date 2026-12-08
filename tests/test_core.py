@@ -15,7 +15,7 @@ CASES = [('CCCC', 0, 'CC(=O)O', 3),        # n-butyl, acetate through the OH oxy
          ('C', 0, 'CO', 1),                # methyl, methoxide
          ('c1ccccc1', 0, 'CC(=O)[O-]', 3)]  # phenyl, acetate given as anion
 EXPECTED_CHARGE = {'monomer': 0, 'Sn3': 0, 'Sn6': 0, 'Sn12': 2}
-N_SITES = {'monomer': (1, 3), 'Sn3': (3, 6), 'Sn6': (6, 6), 'Sn12': (12, 6)}
+N_SITES = {'monomer': (1, 3), 'Sn3': (3, 3), 'Sn6': (6, 6), 'Sn12': (12, 6)}
 
 
 @pytest.fixture(scope='module', params=CASES, ids=lambda c: f'{c[0]}+{c[2]}')
@@ -59,7 +59,7 @@ def test_heavy_atom_composition(results):
 
 def test_sn_coordination_and_bond_lengths(results):
     _, res = results
-    want = {'monomer': [4], 'Sn3': [5] * 3, 'Sn6': [5] * 6, 'Sn12': [5] * 6 + [6] * 6}
+    want = {'monomer': [4], 'Sn3': [4] * 3, 'Sn6': [5] * 6, 'Sn12': [5] * 6 + [6] * 6}
     for x, (key, _) in zip(res, STRUCTURES):
         s = x['structure']
         g = s.neighbors()

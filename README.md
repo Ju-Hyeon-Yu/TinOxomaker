@@ -48,7 +48,7 @@ python tinoxomaker.py
 | 파일 | 조성 | 전하 |
 |---|---|---|
 | `1_monomer_complex.xyz` | RSnL₃ | 0 |
-| `2_Sn3_complex.xyz` / `3_Sn3_cluster.xyz` | (RSn)₃(μ2-OH)₃L₆ / L→OH | 0 |
+| `2_Sn3_complex.xyz` / `3_Sn3_cluster.xyz` | (RSn)₃O₃L₃ / L→OH | 0 |
 | `4_Sn6_complex.xyz` / `5_Sn6_cluster.xyz` | (RSn)₆O₆L₆ / L→OH | 0 |
 | `6_Sn12_complex.xyz` / `7_Sn12_cluster.xyz` | [(RSn)₁₂O₁₄L₆]²⁺ / L→OH | +2 |
 
