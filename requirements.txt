@@ -1,0 +1,4 @@
+numpy
+rdkit
+pillow
+# Tk(tkinter)는 pip로 설치되지 않습니다. conda: conda install -c conda-forge tk
