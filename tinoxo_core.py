@@ -12,7 +12,7 @@ from pathlib import Path
 
 import numpy as np
 from rdkit import Chem, RDLogger
-from rdkit.Chem import AllChem
+from rdkit.Chem import AllChem, rdMolDescriptors
 
 from tinoxo_cores import CORES
 
@@ -24,7 +24,10 @@ COVALENT = {'H': .31, 'B': .84, 'C': .76, 'N': .71, 'O': .66, 'F': .57, 'Si': 1.
 VDW = {'H': 1.20, 'B': 1.92, 'C': 1.70, 'N': 1.55, 'O': 1.52, 'F': 1.47, 'Si': 2.10, 'P': 1.80, 'S': 1.80,
        'Cl': 1.75, 'Ge': 2.11, 'As': 1.85, 'Se': 1.90, 'Br': 1.85, 'Sn': 2.17, 'Sb': 2.06, 'Te': 2.06, 'I': 1.98}
 OVERLAP_SCALE = 0.75          # contact when d < 0.75 * (r_vdw,i + r_vdw,j)
-CONE_DEG = 20.                # allowed tilt of a terminal ligand away from the template direction
+CONE_DEG = 30.                # allowed tilt of a ligand away from the template direction
+BOND_TOL = 0.25               # max change of a ligand bond length (A) accepted after UFF
+GOOD_ENOUGH = 0.02             # placement score (sum of squared overlaps, A^2) treated as clash-free
+MIN_CONTACT = 1.6             # nonbonded (beyond 1-3) distance (A) below which a structure is flagged
 STRUCTURES = [('monomer', 'complex'), ('Sn3', 'complex'), ('Sn3', 'cluster'), ('Sn6', 'complex'),
               ('Sn6', 'cluster'), ('Sn12', 'complex'), ('Sn12', 'cluster')]
 OH_SMILES, OH_INDEX = 'O', 0   # cluster: L replaced by OH (water with one H removed)
@@ -121,15 +124,17 @@ class Fragment:
         return len(self.elements)
 
 
-def build_fragment(smiles, anchor, kind, n_conf=6, seed=20261208):
+def build_fragment(smiles, anchor, kind, n_conf=None, seed=20261208):
     mol = parse_smiles(smiles)
     check_anchor(mol, anchor, kind)
     act = Chem.AddHs(_activated(mol, anchor))
     cap = next(n.GetIdx() for n in act.GetAtomWithIdx(anchor).GetNeighbors() if n.GetAtomicNum() == 1)
+    if n_conf is None:  # more rotatable bonds -> more conformers for the crowded cluster sites
+        n_conf = min(30, 6 + 6 * rdMolDescriptors.CalcNumRotatableBonds(act))
     params = AllChem.ETKDGv3()
     params.randomSeed = seed
     params.pruneRmsThresh = .3
-    ids = list(AllChem.EmbedMultipleConfs(act, numConfs=max(n_conf * 2, 4), params=params))
+    ids = list(AllChem.EmbedMultipleConfs(act, numConfs=max(n_conf * 3, 4), params=params))
     if not ids:
         params.useRandomCoords = True
         ids = list(AllChem.EmbedMultipleConfs(act, numConfs=n_conf, params=params))
@@ -181,6 +186,7 @@ class Structure:
         self.elements, self.xyz, self.bonds, self.charges = [], np.zeros((0, 3)), [], []
         self.core = set()
         self.fixed = set()
+        self.ref_len = {}   # ligand bond -> length in the rigid fragment (reference for the integrity check)
 
     def add_atoms(self, elements, xyz, charges=None, core=False):
         start = len(self.elements)
@@ -231,7 +237,7 @@ def _cluster_core(key):
     return s, rsites, lsites, data['charge']
 
 
-def _cone(d, deg=CONE_DEG, rings=(1, 2), per_ring=8):
+def _cone(d, deg=CONE_DEG, rings=(1, 2, 3), per_ring=8):
     out = [unit(d)]
     r = rotation_between([0, 0, 1], d)
     for k in rings:
@@ -248,13 +254,33 @@ class Placer:
     def __init__(self, s):
         self.s = s
 
-    def _env(self, skip):
-        idx = [i for i in range(len(self.s.elements)) if i not in skip]
-        return idx, self.s.xyz[idx], np.array([VDW.get(self.s.elements[i], 2.) for i in idx])
+    def place_score(self, frag, site, ids):
+        """Overlap score of an already placed fragment against everything else."""
+        s = self.s
+        others = np.setdiff1d(np.arange(len(s.elements)), ids)
+        g = s.neighbors()
+        excluded = {(a, b) for a in ids for b in g[a]}
+        excluded |= {(a, c) for a in ids for b in g[a] for c in g[b]}
+        xyz = s.xyz[ids]
+        d = np.linalg.norm(xyz[:, None] - s.xyz[others][None], axis=-1)
+        r = np.array([VDW.get(s.elements[i], 2.) for i in ids])[:, None] + \
+            np.array([VDW.get(s.elements[i], 2.) for i in others])[None]
+        ov = np.maximum(0., OVERLAP_SCALE * r - d)
+        for a, b in excluded:
+            if b in others:
+                ov[ids.index(a), int(np.searchsorted(others, b))] = 0.
+        return float((ov ** 2).sum()), None
 
     def place(self, frag, site, skip=frozenset(), thetas=24):
         s = self.s
-        env_idx, env_xyz, env_r = self._env(skip)
+        anchor_el = frag.elements[frag.anchor]
+        # Only atoms that the fragment can reach matter; this keeps the pose search fast.
+        reach = float(np.linalg.norm(frag.conformers, axis=-1).max()) + COVALENT['Sn'] + 2.5 + 2 * max(VDW.values())
+        centre = site.anchor_position(site.direction, anchor_el)
+        near = np.linalg.norm(s.xyz - centre, axis=1) < reach
+        env_idx = [i for i in np.flatnonzero(near) if i not in skip]
+        env_xyz = s.xyz[env_idx]
+        env_r = np.array([VDW.get(s.elements[i], 2.) for i in env_idx])
         frag_r = np.array([VDW.get(e, 2.) for e in frag.elements])
         cut = OVERLAP_SCALE * (frag_r[:, None] + env_r[None, :])
         # Bonded (anchor-host) and 1-3 pairs (anchor-host neighbours, anchor neighbours-host) are not contacts.
@@ -270,35 +296,45 @@ class Placer:
             for h in site.hosts:
                 if h in col:
                     mask[f, col[h]] = False
-        anchor_el = frag.elements[frag.anchor]
-        dirs = [site.direction] if site.bridge else _cone(site.direction)
+        dirs = _cone(site.direction)
         angles = np.linspace(0, 2 * math.pi, thetas, endpoint=False)
+        anchor_pos = np.array([site.anchor_position(d, anchor_el) for d in dirs])        # (D, 3)
+        spin = np.stack([np.stack([axis_rotation(d, t) for t in angles]) for d in dirs])  # (D, T, 3, 3)
+        tilt = np.array([1 - float(np.dot(d, site.direction)) for d in dirs])
+        env2 = (env_xyz ** 2).sum(1)
+        mask_f = mask.astype(float)
         best = None
         for c in range(len(frag.conformers)):
-            pts0 = frag.conformers[c]
-            for d in dirs:
-                base = pts0 @ rotation_between(frag.directions[c], d).T
-                pos = site.anchor_position(d, anchor_el)
-                rots = np.stack([axis_rotation(d, t) for t in angles])
-                poses = np.einsum('tij,nj->tni', rots, base) + pos
-                dist = np.linalg.norm(poses[:, :, None, :] - env_xyz[None, None, :, :], axis=-1)
-                ov = np.where(mask[None], np.maximum(0., cut[None] - dist), 0.)
-                score = (ov ** 2).sum(axis=(1, 2)) + .05 * (1 - float(np.dot(d, site.direction)))
-                k = int(np.argmin(score))
-                if best is None or score[k] < best[0]:
-                    best = (float(score[k]), poses[k].copy())
+            aligned = np.stack([frag.conformers[c] @ rotation_between(frag.directions[c], d).T for d in dirs])  # (D, N, 3)
+            poses = np.einsum('dtij,dnj->dtni', spin, aligned) + anchor_pos[:, None, None, :]           # (D, T, N, 3)
+            if len(env_idx):
+                flat = poses.reshape(-1, 3)
+                d2 = (flat ** 2).sum(1)[:, None] + env2[None, :] - 2 * flat @ env_xyz.T
+                dist = np.sqrt(np.maximum(d2, 0.)).reshape(len(dirs), thetas, frag.natoms, -1)
+                ov = np.maximum(0., cut - dist) * mask_f
+                score = (ov ** 2).sum(axis=(2, 3))
+            else:
+                score = np.zeros((len(dirs), thetas))
+            score = score + .05 * tilt[:, None]
+            k = np.unravel_index(int(np.argmin(score)), score.shape)
+            if best is None or score[k] < best[0]:
+                best = (float(score[k]), poses[k].copy())
+            if best[0] < GOOD_ENOUGH:  # practically clash-free: keep this (low-energy) conformer
+                break
         return best
 
 
 def _attach(s, frag, site, coords):
     start = s.add_atoms(frag.elements, coords, frag.charges)
     s.bonds += [(start + i, start + j, o) for i, j, o in frag.bonds]
+    for i, j, _ in frag.bonds:
+        s.ref_len[(start + i, start + j)] = float(np.linalg.norm(coords[i] - coords[j]))
     for h in site.hosts:
         s.bonds.append((h, start + frag.anchor, 1.))
     return list(range(start, start + frag.natoms)), start + frag.anchor
 
 
-def assemble(key, rfrag, lfrag, refine=1):
+def assemble(key, rfrag, lfrag, refine=4):
     """Build one structure: key in monomer/Sn3/Sn6/Sn12, lfrag may be the OH fragment."""
     s, rsites, lsites, base_charge = _monomer_core() if key == 'monomer' else _cluster_core(key)
     jobs = [(rfrag, st) for st in rsites] + [(lfrag, st) for st in lsites]
@@ -308,10 +344,18 @@ def assemble(key, rfrag, lfrag, refine=1):
         score, coords = pl.place(frag, site)
         ids, anchor = _attach(s, frag, site, coords)
         placed.append((frag, site, ids, anchor))
-    for _ in range(refine):  # re-place each fragment against all others
+    for _ in range(refine):  # re-place fragments that still clash, now seeing all the others
+        changed = False
         for frag, site, ids, anchor in placed:
+            current, _ = pl.place_score(frag, site, ids)
+            if current < GOOD_ENOUGH:
+                continue
             score, coords = pl.place(frag, site, skip=frozenset(ids))
-            s.xyz[ids] = coords
+            if score < current - 1e-6:
+                s.xyz[ids] = coords
+                changed = True
+        if not changed:
+            break
     s.anchors = {a for *_, a in placed}
     # Sn(IV), core O as O2-/OH-, every R and L an X-type anion (charge rest - 1).
     core_el = [s.elements[i] for i in s.core]
@@ -348,8 +392,26 @@ def _rdkit_model(s):
     return mol
 
 
+def bond_deviation(s, ref_xyz):
+    """Largest change of a bond length between ref_xyz and s.xyz, ignoring bonds to Sn."""
+    worst, pair = 0., None
+    for i, j, _ in s.bonds:
+        if 'Sn' in (s.elements[i], s.elements[j]):
+            continue
+        d0 = np.linalg.norm(ref_xyz[i] - ref_xyz[j])
+        d1 = np.linalg.norm(s.xyz[i] - s.xyz[j])
+        if abs(d1 - d0) > worst:
+            worst, pair = abs(d1 - d0), (i, j)
+    return worst, pair
+
+
 def uff_optimize(s, free_all=False, max_iters=2000):
-    """Return a short status string. Clusters: core atoms and Sn-bonded atoms stay fixed."""
+    """Return a short status string. Clusters: core atoms and Sn-bonded atoms stay fixed.
+
+    Every bond that does not involve Sn is held near its placed length with a flat-bottom
+    restraint, so strong repulsion from a remaining contact cannot pull a ligand apart.
+    If a bond still changes by more than BOND_TOL, the UFF result is discarded.
+    """
     mol = _rdkit_model(s)
     if not AllChem.UFFHasAllMoleculeParams(mol):
         return 'UFF 생략(파라미터 없는 원자형)'
@@ -357,12 +419,22 @@ def uff_optimize(s, free_all=False, max_iters=2000):
     fixed = set() if free_all else (s.core | s.anchors)
     for i in sorted(fixed):
         ff.AddFixedPoint(i)
+    start = s.xyz.copy()
+    for i, j, _ in s.bonds:
+        if 'Sn' in (s.elements[i], s.elements[j]):
+            continue
+        d0 = float(np.linalg.norm(start[i] - start[j]))
+        ff.UFFAddDistanceConstraint(int(i), int(j), False, d0 - .05, d0 + .05, 2000.)
     ff.Initialize()
     e0 = ff.CalcEnergy()
     status = ff.Minimize(maxIts=max_iters)
     e1 = ff.CalcEnergy()
     s.xyz = np.array(ff.Positions()).reshape(-1, 3)
     scope = '전체 원자' if free_all else '코어·Sn 결합 원자 고정'
+    worst, pair = bond_deviation(s, start)
+    if worst > BOND_TOL:
+        s.xyz = start
+        return f'UFF 결과 폐기(결합 길이 {worst:.2f} Å 변형), 배치 좌표 유지'
     return f'UFF {scope}, {e0:.1f} -> {e1:.1f} kcal/mol, {"수렴" if status == 0 else "미수렴"}'
 
 
@@ -389,6 +461,19 @@ def min_nonbonded(s):
     return float(d[i, j]), (i, j)
 
 
+def check_structure(s):
+    """(ok, text): ligand bonds unchanged within BOND_TOL and no contact below MIN_CONTACT."""
+    worst = max((abs(float(np.linalg.norm(s.xyz[i] - s.xyz[j])) - d0) for (i, j), d0 in s.ref_len.items()),
+                default=0.)
+    dmin, (i, j) = min_nonbonded(s)
+    problems = []
+    if worst > BOND_TOL:
+        problems.append(f'리간드 결합 길이 {worst:.2f} Å 변형')
+    if dmin < MIN_CONTACT:
+        problems.append(f'{s.elements[i]}{i + 1}–{s.elements[j]}{j + 1} 거리 {dmin:.2f} Å')
+    return (not problems), ('구조 검사 통과' if not problems else '구조 검사 경고: ' + ', '.join(problems))
+
+
 def write_xyz(s, path, comment):
     lines = [str(len(s.elements)), comment]
     lines += [f'{e:<2s} {x:14.6f} {y:14.6f} {z:14.6f}' for e, (x, y, z) in zip(s.elements, s.xyz)]
@@ -412,14 +497,15 @@ def generate_all(r_smiles, r_index, l_smiles, l_index, outdir, progress=None, uf
         status = uff_optimize(s, free_all=(key == 'monomer')) if uff else 'UFF 생략'
         mult = multiplicity(s)
         dmin, pair = min_nonbonded(s)
+        ok, check = check_structure(s)
         comment = (f'{name} charge={s.charge} mult={mult} formula={s.formula()} '
                    f'R={r_smiles}@{r_index} L={l_smiles if form == "complex" else "OH"}@{l_index if form == "complex" else 0} '
-                   f'| {status}')
+                   f'| {status} | {check}')
         path = out / f'{name}.xyz'
         write_xyz(s, path, comment)
         results.append(dict(name=name, path=str(path), charge=s.charge, mult=mult, natoms=len(s.elements),
-                            formula=s.formula(), status=status, min_nonbonded=dmin, structure=s))
-        say(f'[{n}/7] {name}: {len(s.elements)} 원자, charge {s.charge}, mult {mult}, 최소 비결합 거리 {dmin:.2f} Å')
+                            formula=s.formula(), status=status, min_nonbonded=dmin, ok=ok, check=check, structure=s))
+        say(f'[{n}/7] {name}: {len(s.elements)} 원자, charge {s.charge}, mult {mult}, 최소 비결합 거리 {dmin:.2f} Å, {check}')
     return results
 
 

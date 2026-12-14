@@ -219,6 +219,9 @@ class App:
                 self.write(value)
             elif kind == 'done':
                 self.write(f'완료: {Path(value[0]["path"]).parent} 에 xyz 7개를 저장했습니다.')
+                bad = [x['name'] for x in value if not x['ok']]
+                if bad:
+                    self.write(f'주의: {", ".join(bad)} 구조는 검사에서 경고가 나왔습니다. 위 로그의 내용을 확인하세요.')
                 self.button.state(['!disabled'])
             else:
                 self.write('오류: ' + value)

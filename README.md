@@ -52,7 +52,7 @@ python tinoxomaker.py
 | `4_Sn6_complex.xyz` / `5_Sn6_cluster.xyz` | (RSn)₆O₆L₆ / L→OH | 0 |
 | `6_Sn12_complex.xyz` / `7_Sn12_cluster.xyz` | [(RSn)₁₂O₁₄L₆]²⁺ / L→OH | +2 |
 
-xyz 둘째 줄에 전하·다중도·조성·입력 SMILES를 적습니다. UFF로 간단히 정리한 초기 구조이므로 MLIP/DFT로 다시 최적화해서 쓰세요.
+xyz 둘째 줄에 전하·다중도·조성·입력 SMILES와 구조 검사 결과(리간드 결합 변형, 원자 겹침)를 적습니다. UFF로 간단히 정리한 초기 구조이므로 MLIP/DFT로 다시 최적화해서 쓰세요.
 
 ## 참고
 

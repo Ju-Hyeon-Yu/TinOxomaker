@@ -101,3 +101,24 @@ def test_monomer_preview():
     sn = mol.GetAtomWithIdx(hl[0])
     assert sn.GetSymbol() == 'Sn' and sn.GetDegree() == 4
     assert [mol.GetAtomWithIdx(i).GetSymbol() for i in hl[1:]] == ['C', 'O', 'O', 'O']
+
+
+def test_structure_check_passes(results):
+    _, res = results
+    for x in res:
+        assert x['ok'], (x['name'], x['check'])
+
+
+@pytest.mark.parametrize('r,ri,l,li,key', [
+    ('CCCCC', 1, 'CCC(O)=O', 3, 'Sn12'),     # reported: ligand bonds torn apart by UFF after a 0.62 A H-H clash
+    ('CCC(C)C', 4, 'CCC(C)(O)C', 4, 'Sn6'),  # reported for checking
+])
+def test_reported_combinations_stay_intact(r, ri, l, li, key):
+    from tinoxo_core import check_structure
+    rf, lf = build_fragment(r, ri, 'R'), build_fragment(l, li, 'L')
+    oh = build_fragment('O', 0, 'L')
+    for frag in (lf, oh):
+        s = assemble(key, rf, frag)
+        status = uff_optimize(s)
+        ok, text = check_structure(s)
+        assert ok and '폐기' not in status, (key, text, status)
